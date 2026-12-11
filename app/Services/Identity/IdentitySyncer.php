@@ -7,6 +7,8 @@ namespace App\Services\Identity;
 use App\Models\Role;
 use App\Models\User;
 use App\Models\UserIdentity;
+use App\Services\ActivityRecorder;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -20,9 +22,12 @@ use Illuminate\Support\Facades\Log;
  * TEK YÖN: merkez söyler, burası uygular. Buradan merkeze hiçbir şey
  * yazılmaz; yazılsaydı iki kaynak birbirini ezerdi.
  *
- * HESAP SİLİNMEZ, KAPATILIR. Merkezde silinen kimliğin buradaki karşılığı
- * pasife alınır: denetim kaydının sahibi o satırdır, silmek
- * geçmişi okunmaz yapardı.
+ * MERKEZDE SİLİNEN BURADA DA SİLİNİR; askıya alınan ya da rolü kapsam dışına
+ * çıkan yalnızca KAPATILIR. Eskiden silinen de kapatılıyordu ve merkezde
+ * olmayan kişi buradaki kullanıcı listesinde durmaya devam ediyordu.
+ * Denetim kaydı bundan zarar görmez: satır yapanın adını kendi üzerinde
+ * taşır ve user_id yabancı anahtar değildir (bkz. denetim_kaydi_zincirlenir
+ * göçü). Yöneticinin elle sildiği hesapla aynı sonuç.
  *
  * KAPIYI MERKEZ TUTAR. Hangi rolün bu panele girebileceği merkezdeki
  * İstemciler ekranında yazılı; rolü listeden çıkan kişiye merkez "giremez"
@@ -43,7 +48,7 @@ class IdentitySyncer
     /**
      * Merkeze bağlı bütün hesapları eşitler.
      *
-     * @return array{sorulan: int, kapatilan: int, acilan: int}
+     * @return array{sorulan: int, kapatilan: int, acilan: int, silinen: int}
      */
     public function esitle(): array
     {
@@ -52,7 +57,7 @@ class IdentitySyncer
             ->get()
             ->filter(fn (UserIdentity $bag): bool => $bag->user !== null);
 
-        $sayac = ['sorulan' => $baglar->count(), 'kapatilan' => 0, 'acilan' => 0];
+        $sayac = ['sorulan' => $baglar->count(), 'kapatilan' => 0, 'acilan' => 0, 'silinen' => 0];
 
         if ($baglar->isEmpty()) {
             return $sayac;
@@ -76,6 +81,7 @@ class IdentitySyncer
 
             $sayac['kapatilan'] += (int) $sonuc['kapatildi'];
             $sayac['acilan'] += (int) $sonuc['acildi'];
+            $sayac['silinen'] += (int) ($sonuc['silindi'] ?? false);
         }
 
         return $sayac;
@@ -88,10 +94,21 @@ class IdentitySyncer
      * hesap burada kapalı kalır ve kimse hangisinin doğru olduğunu bilemezdi.
      *
      * @param  array{status?: string, can_enter?: bool, role?: ?string, last_logout?: ?int}  $durum
-     * @return array{kapatildi: bool, acildi: bool}
+     * @return array{kapatildi: bool, acildi: bool, silindi?: bool}
      */
     public function uygula(User $kullanici, array $durum): array
     {
+        /*
+         * "missing" merkezin AÇIKÇA "bu kimlik yok" demesidir (silindi).
+         * Yanıtta hiç anılmayan kimlik buraya gelmez (bkz. esitle): bilgi
+         * yokluğu silme sebebi değildir.
+         */
+        if (($durum['status'] ?? null) === 'missing') {
+            $this->sil($kullanici);
+
+            return ['kapatildi' => false, 'acildi' => false, 'silindi' => true];
+        }
+
         /*
          * "GİREBİLİR" SORAN UYGULAMAYA GÖREDİR.
          *
@@ -139,6 +156,28 @@ class IdentitySyncer
         }
 
         return ['kapatildi' => false, 'acildi' => false];
+    }
+
+    /**
+     * Merkezde silinen hesap buradan da silinir.
+     *
+     * Kayıt ÖNCE yazılır: silinen hesabın adı sonradan okunamaz. Kimlik bağı
+     * ve kişiye özel yetkiler kullanıcıyla birlikte gider (cascade); açık
+     * oturumu varsa ilk istekte düşer.
+     */
+    private function sil(User $kullanici): void
+    {
+        DB::transaction(function () use ($kullanici): void {
+            app(ActivityRecorder::class)->kaydet(
+                'kullanici_sil',
+                "Merkezde silindi, hesap buradan da silindi: {$kullanici->email} · {$kullanici->name}",
+                kim: $kullanici,
+            );
+
+            $kullanici->delete();
+        });
+
+        Log::info('Merkezde silindi, hesap buradan da silindi.', ['kullanici' => $kullanici->email]);
     }
 
     /**

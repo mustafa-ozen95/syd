@@ -65,6 +65,26 @@ class CenterAccessRevokedTest extends TestCase
         $this->assertGuest();
     }
 
+    /**
+     * Merkezde SİLİNEN kimlik burada da silinir; askıdaki yalnızca kapanır
+     * (yukarıdaki test). Eskiden silinen de kapatılıyor ve kullanıcı
+     * listesinde durmaya devam ediyordu.
+     */
+    public function test_merkezde_silinen_hesap_burada_da_silinir(): void
+    {
+        $kullanici = $this->merkeziBagliKullanici();
+
+        Http::fake(['merkez.test/api/identity-status' => Http::response([
+            'identities' => ['kimlik-1' => ['status' => 'missing', 'role' => null]],
+        ])]);
+
+        $this->artisan('identity:sync')->assertSuccessful();
+
+        $this->assertNull($kullanici->fresh(), 'Merkezde silinen hesap burada da silinmeli.');
+        $this->assertDatabaseMissing('user_identities', ['subject' => 'kimlik-1']);
+        $this->assertDatabaseHas('activity_logs', ['tur' => 'kullanici_sil', 'user_id' => $kullanici->id]);
+    }
+
     public function test_merkez_erisilemezse_kimse_atilmaz(): void
     {
         $kullanici = $this->merkeziBagliKullanici();
