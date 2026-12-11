@@ -75,7 +75,11 @@ final class ConsoleRobustnessTest extends TestCase
         $pc = $this->pc();
 
         $this->assertStringContainsString($pc->uuid, route('console.pc.update', $pc));
-        $this->assertStringNotContainsString('/pc/'.$pc->id, route('console.pc.update', $pc));
+        /*
+         * SONA bakılır, içeriğe değil: uuid "1" ile başlayabilir ve adres
+         * o zaman "/pc/1…" içerir — test rastgele başarısız oluyordu.
+         */
+        $this->assertStringEndsNotWith('/pc/'.$pc->id, route('console.pc.update', $pc));
         $this->actingAs($yonetici)->get(route('console.index'))->assertOk()
             ->assertSee('<option value="'.$pc->uuid.'"', false)
             ->assertSee('console-pc-'.$pc->uuid, false)
